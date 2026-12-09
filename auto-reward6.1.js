@@ -20,6 +20,7 @@
   var UTM_FIRST_REWARD_HIT = 1;
   var UTM_REWARD_STEP      = 1;
   var UTM_HIT_COUNT_KEY    = 'utmRewardHitCount';
+  var POPUP_SHOWN_KEY      = 'qs_utm_popup_shown';
 
   // -- Debug helper ----------------------------------------------
   function dbg(msg, data, color) {
@@ -32,15 +33,16 @@
     try {
       var url    = new URL(window.location.href);
       var params = url.searchParams;
-      var utmVal = params.get(UTM_KEY);
-      var isActive = (utmVal === UTM_VAL);
+      // ANY param starting with utm_ (case-insensitive) marks a UTM visit
+      var utmKeys = [];
+      params.forEach(function (v, k) {
+        if (k.toLowerCase().indexOf('utm_') === 0) utmKeys.push(k);
+      });
+      var utmVal = utmKeys.length ? params.get(utmKeys[0]) : null;
+      var isActive = utmKeys.length > 0;
 
       if (isActive) {
         // UTM params URL se hata do (clean URL, back button me nahi aayega)
-        var utmKeys = [
-          'utm_campign', 'utm_source', 'utm_medium',
-          'utm_campaign', 'utm_term', 'utm_content', 'utm_id'
-        ];
         utmKeys.forEach(function(k) { params.delete(k); });
         var cleanUrl = url.pathname + (params.toString() ? '?' + params.toString() : '') + url.hash;
         history.replaceState(null, document.title, cleanUrl);
@@ -256,10 +258,12 @@
       rewardedSlot.addService(googletag.pubads());
 
       googletag.pubads().addEventListener('rewardedSlotReady', function (event) {
+        if (event.slot !== rewardedSlot) return; // ignore click-reward slots
         dbg('? rewardedSlotReady', null, '#88ff88');
 
         if (isInactive) {
-          // Direct user ? HAR baar popup dikhao, click ke baad ad
+          // UTM user, first load of session -> popup, ad only after click
+          try { sessionStorage.setItem(POPUP_SHOWN_KEY, '1'); } catch (e) {}
           createRewardPopup(function () {
             event.makeRewardedVisible();
           });
@@ -290,20 +294,33 @@
   var isInactive  = (sessionType === 'inactive');
 
   var isUtmSession = false;
+  var popupShown = false;
   try {
     isUtmSession = sessionStorage.getItem('qs_utm_session') === '1';
+    popupShown = sessionStorage.getItem(POPUP_SHOWN_KEY) === '1';
   } catch (e) {}
 
-  // UTM this visit OR already flagged UTM session -> no Watch Ad / no onload reward
-  if (!isInactive || isUtmSession) {
-    try {
-      sessionStorage.setItem('qs_utm_session', '1');
-    } catch (e) {}
-    dbg('Active (UTM) -> skip auto-reward (click-reward handles clicks)', null, '#888888');
+  // UTM visit = utm_* in URL now (sessionType 'active') OR flag set earlier
+  // (click-reward-ads.js may already have stripped the URL).
+  var isUtmVisit = !isInactive || isUtmSession;
+
+  // Plain URL (no utm_*) -> no popup at all
+  if (!isUtmVisit) {
+    dbg('No UTM -> no popup', null, '#888888');
     return;
   }
 
-  dbg('Inactive (non-UTM) -> Watch Ad popup', null, '#ffaa00');
+  try {
+    sessionStorage.setItem('qs_utm_session', '1');
+  } catch (e) {}
+
+  // Popup only once per session
+  if (popupShown) {
+    dbg('UTM popup already shown this session', null, '#888888');
+    return;
+  }
+
+  dbg('UTM visit -> Watch Ad popup (once per session)', null, '#ffaa00');
   setTimeout(function () {
     launchRewardedAd(true);
   }, 1200);
